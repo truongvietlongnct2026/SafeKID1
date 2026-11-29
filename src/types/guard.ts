@@ -14,9 +14,56 @@ export interface GuardSettings {
   debugMode: boolean;
   autoLockOnStart: boolean;
   pinLockEnabled: boolean;
+  allowChildUrlInput: boolean;
   pinCode: string;
   calibrationFactor: number;
 }
+
+export const VIDEO_TOPICS = ['Học tập', 'Kể chuyện', 'Âm nhạc', 'Kỹ năng'] as const;
+
+export interface ApprovedVideo {
+  id: string;
+  youtubeId: string;
+  sourceUrl: string;
+  title: string;
+  channel: string;
+  topic: string;
+  enabled: boolean;
+  createdAt: number;
+}
+
+export type ContentFilterCategory =
+  | 'violence'
+  | 'gambling'
+  | 'custom'
+  | 'blacklist'
+  | 'strict_mode';
+
+export interface ContentFilterConfig {
+  enabled: boolean;
+  strictMode: boolean;
+  customBlockedKeywords: string[];
+  blacklistedVideoIds: string[];
+}
+
+export interface BlockedEventLog {
+  id: string;
+  timestamp: number;
+  youtubeId: string | null;
+  sourceUrl: string;
+  title: string;
+  channel: string;
+  matchedKeywords: string[];
+  reasonCategory: ContentFilterCategory;
+  message: string;
+}
+
+export const DEFAULT_CONTENT_FILTER: ContentFilterConfig = {
+  enabled: true,
+  strictMode: false,
+  customBlockedKeywords: [],
+  blacklistedVideoIds: [],
+};
 
 export interface DebugTelemetry {
   rawDistanceCm: number | null;
@@ -60,6 +107,7 @@ export const DEFAULT_SETTINGS: GuardSettings = {
   debugMode: false,
   autoLockOnStart: true,
   pinLockEnabled: true,
+  allowChildUrlInput: false,
   pinCode: DEFAULT_PIN,
   calibrationFactor: 1.0,
 };

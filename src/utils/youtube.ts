@@ -1,10 +1,6 @@
-export interface CuratedVideo {
-  id: string;
-  title: string;
-  channel: string;
-  topic: string;
-  durationLabel: string;
-}
+import type { ApprovedVideo } from '../types/guard';
+
+export const APPROVED_VIDEOS_STORAGE_KEY = 'kideye_approved_videos_v1';
 
 export function parseYouTubeVideoId(input: string): string | null {
   const trimmed = input.trim();
@@ -70,61 +66,122 @@ export function parseYouTubeVideoId(input: string): string | null {
   return null;
 }
 
-export const CURATED_KIDS_VIDEOS: CuratedVideo[] = [
+export async function fetchYouTubeVideoMeta(
+  youtubeId: string
+): Promise<{ title: string; channel: string } | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 3500);
+
+  try {
+    const endpoint = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+      `https://www.youtube.com/watch?v=${youtubeId}`
+    )}&format=json`;
+    const res = await fetch(endpoint, { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { title?: string; author_name?: string };
+    if (!data.title) return null;
+    return {
+      title: data.title.trim(),
+      channel: data.author_name?.trim() || 'YouTube',
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export const DEFAULT_APPROVED_VIDEOS: ApprovedVideo[] = [
   {
-    id: 'l4WNrvVjiTw',
-    title: "If You're Happy — Vận động & Cảm xúc",
-    channel: 'Super Simple Songs',
-    topic: 'Tiếng Anh mầm non',
-    durationLabel: '2:00',
-  },
-  {
-    id: '75p-N9YKqNo',
-    title: 'The ABC Song — Học bảng chữ cái',
+    id: 'seed_abc_song',
+    youtubeId: '75p-N9YKqNo',
+    sourceUrl: 'https://www.youtube.com/watch?v=75p-N9YKqNo',
+    title: 'The ABC Song — Học bảng chữ cái tiếng Anh',
     channel: 'KidsTV123',
-    topic: 'Chữ cái ABC',
-    durationLabel: '2:18',
+    topic: 'Học tập',
+    enabled: true,
+    createdAt: 1700000001000,
   },
   {
-    id: 'DR-cfDsHCGA',
-    title: 'Counting 1–10 Song — Học đếm số',
-    channel: 'The Singing Walrus',
-    topic: 'Toán học vui',
-    durationLabel: '2:45',
-  },
-  {
-    id: 'Qd6nLM2QlWw',
-    title: 'Exploring Our Solar System — Khám phá Hệ Mặt Trời',
+    id: 'seed_solar_system',
+    youtubeId: 'Qd6nLM2QlWw',
+    sourceUrl: 'https://www.youtube.com/watch?v=Qd6nLM2QlWw',
+    title: 'Khám phá Hệ Mặt Trời — Khoa học vũ trụ cho bé',
     channel: 'Free School',
-    topic: 'Khoa học & Vũ trụ',
-    durationLabel: '11:55',
+    topic: 'Học tập',
+    enabled: true,
+    createdAt: 1700000002000,
   },
   {
-    id: 'mXMofxtDPUQ',
-    title: 'Days of the Week Song — Các ngày trong tuần',
-    channel: 'The Singing Walrus',
-    topic: 'Tiếng Anh thiếu nhi',
-    durationLabel: '2:30',
-  },
-  {
-    id: 'GzrjwOQpAl0',
-    title: 'The Wheels On The Bus — Bài hát tương tác',
+    id: 'seed_happy_song',
+    youtubeId: 'l4WNrvVjiTw',
+    sourceUrl: 'https://www.youtube.com/watch?v=l4WNrvVjiTw',
+    title: "If You're Happy — Bài hát vận động & cảm xúc",
     channel: 'Super Simple Songs',
-    topic: 'Âm nhạc thiếu nhi',
-    durationLabel: '3:55',
+    topic: 'Âm nhạc',
+    enabled: true,
+    createdAt: 1700000003000,
   },
   {
-    id: 'h4eueDYPTIg',
-    title: 'Head, Shoulders, Knees & Toes — Từ vựng cơ thể',
+    id: 'seed_wheels_bus',
+    youtubeId: 'GzrjwOQpAl0',
+    sourceUrl: 'https://www.youtube.com/watch?v=GzrjwOQpAl0',
+    title: 'The Wheels On The Bus — Câu chuyện chuyến xe buýt',
+    channel: 'Super Simple Songs',
+    topic: 'Kể chuyện',
+    enabled: true,
+    createdAt: 1700000004000,
+  },
+  {
+    id: 'seed_counting_1_10',
+    youtubeId: 'DR-cfDsHCGA',
+    sourceUrl: 'https://www.youtube.com/watch?v=DR-cfDsHCGA',
+    title: 'Counting 1–10 — Tập đếm số và quan sát',
+    channel: 'The Singing Walrus',
+    topic: 'Kỹ năng',
+    enabled: true,
+    createdAt: 1700000005000,
+  },
+  {
+    id: 'seed_head_shoulders',
+    youtubeId: 'h4eueDYPTIg',
+    sourceUrl: 'https://www.youtube.com/watch?v=h4eueDYPTIg',
+    title: 'Head, Shoulders, Knees & Toes — Vận động cơ thể',
     channel: 'ChuChu TV',
-    topic: 'Vận động',
-    durationLabel: '2:10',
-  },
-  {
-    id: 'libKVRa01L8',
-    title: 'Solar System 101 — Bí ẩn các hành tinh',
-    channel: 'National Geographic',
-    topic: 'Thiên văn học',
-    durationLabel: '4:10',
+    topic: 'Kỹ năng',
+    enabled: true,
+    createdAt: 1700000006000,
   },
 ];
+
+export function loadApprovedVideos(): ApprovedVideo[] {
+  try {
+    const raw = localStorage.getItem(APPROVED_VIDEOS_STORAGE_KEY);
+    if (!raw) return DEFAULT_APPROVED_VIDEOS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_APPROVED_VIDEOS;
+
+    const valid = parsed.filter(
+      (item): item is ApprovedVideo =>
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        typeof item.youtubeId === 'string' &&
+        /^[a-zA-Z0-9_-]{11}$/.test(item.youtubeId) &&
+        typeof item.title === 'string' &&
+        typeof item.topic === 'string' &&
+        typeof item.enabled === 'boolean'
+    );
+
+    return valid.length > 0 ? valid : parsed.length === 0 ? [] : DEFAULT_APPROVED_VIDEOS;
+  } catch {
+    return DEFAULT_APPROVED_VIDEOS;
+  }
+}
+
+export function saveApprovedVideos(videos: ApprovedVideo[]): void {
+  try {
+    localStorage.setItem(APPROVED_VIDEOS_STORAGE_KEY, JSON.stringify(videos));
+  } catch {
+    // Ignore storage quota issues in Safari Private Mode
+  }
+}

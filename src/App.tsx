@@ -14,10 +14,31 @@ import { BlackoutOverlay } from './components/BlackoutOverlay';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { PinModal, type PinModalMode } from './components/PinModal';
 import { SafeYouTubeSection } from './components/SafeYouTubeSection';
-import { SettingsCameraModal } from './components/SettingsCameraModal';
+import {
+  SettingsCameraModal,
+  type SettingsModalTab,
+} from './components/SettingsCameraModal';
 import { useFaceDistanceGuard } from './hooks/useFaceDistanceGuard';
-import { DEFAULT_SETTINGS, type GuardSettings } from './types/guard';
+import {
+  DEFAULT_SETTINGS,
+  type ApprovedVideo,
+  type BlockedEventLog,
+  type ContentFilterConfig,
+  type GuardSettings,
+} from './types/guard';
 import { audioAlert } from './utils/audioAlert';
+import {
+  loadBlockedLogs,
+  loadContentFilterConfig,
+  normalizeForMatching,
+  saveBlockedLogs,
+  saveContentFilterConfig,
+} from './utils/contentFilter';
+import {
+  DEFAULT_APPROVED_VIDEOS,
+  loadApprovedVideos,
+  saveApprovedVideos,
+} from './utils/youtube';
 
 const STORAGE_KEY = 'kideye_guard_settings_v1';
 
@@ -47,6 +68,10 @@ function loadSavedSettings(): GuardSettings {
         typeof parsed.pinLockEnabled === 'boolean'
           ? parsed.pinLockEnabled
           : DEFAULT_SETTINGS.pinLockEnabled,
+      allowChildUrlInput:
+        typeof parsed.allowChildUrlInput === 'boolean'
+          ? parsed.allowChildUrlInput
+          : DEFAULT_SETTINGS.allowChildUrlInput,
       pinCode:
         typeof parsed.pinCode === 'string' && /^\d{4}$/.test(parsed.pinCode)
           ? parsed.pinCode
@@ -65,7 +90,13 @@ function loadSavedSettings(): GuardSettings {
 
 export default function App() {
   const [settings, setSettings] = useState<GuardSettings>(loadSavedSettings);
+  const [approvedVideos, setApprovedVideos] = useState<ApprovedVideo[]>(loadApprovedVideos);
+  const [contentFilterConfig, setContentFilterConfig] = useState<ContentFilterConfig>(
+    loadContentFilterConfig
+  );
+  const [blockedLogs, setBlockedLogs] = useState<BlockedEventLog[]>(loadBlockedLogs);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsModalTab, setSettingsModalTab] = useState<SettingsModalTab>('camera');
   const [isExpanded, setIsExpanded] = useState(false);
   const isExpandedRef = useRef(false);
   isExpandedRef.current = isExpanded;
@@ -74,7 +105,10 @@ export default function App() {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinModalMode, setPinModalMode] = useState<PinModalMode>('unlock');
   const [pendingAction, setPendingAction] = useState<
-    'open_settings_camera' | 'emergency_stop' | 'collapse_expanded'
+    | 'open_settings_camera'
+    | 'open_video_manager'
+    | 'emergency_stop'
+    | 'collapse_expanded'
   >('open_settings_camera');
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
 
@@ -92,7 +126,7 @@ export default function App() {
     emergencyUnlockBlackout,
   } = useFaceDistanceGuard(settings);
 
-  // Persist settings to localStorage
+  // Persist settings & approved videos to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
@@ -100,6 +134,18 @@ export default function App() {
       // Ignore storage quota issues in Safari Private Mode
     }
   }, [settings]);
+
+  useEffect(() => {
+    saveApprovedVideos(approvedVideos);
+  }, [approvedVideos]);
+
+  useEffect(() => {
+    saveContentFilterConfig(contentFilterConfig);
+  }, [contentFilterConfig]);
+
+  useEffect(() => {
+    saveBlockedLogs(blockedLogs);
+  }, [blockedLogs]);
 
   // Auto-dismiss transient feedback notice
   useEffect(() => {
@@ -164,10 +210,140 @@ export default function App() {
     setPinModalOpen(true);
   };
 
+  const openVideoManagerWithPin = () => {
+    if (settings.pinLockEnabled) {
+      setPendingAction('open_video_manager');
+      setPinModalMode('unlock');
+      setPinModalOpen(true);
+      return;
+    }
+    setSettingsModalTab('videos');
+    setSettingsModalOpen(true);
+  };
+
   const openPinForEmergencyStop = () => {
     setPendingAction('emergency_stop');
     setPinModalMode('unlock');
     setPinModalOpen(true);
+  };
+
+  const handleAddApprovedVideo = (
+    video: Omit<ApprovedVideo, 'id' | 'createdAt'>
+  ) => {
+    const newItem: ApprovedVideo = {
+      ...video,
+      id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: Date.now(),
+    };
+    setApprovedVideos((prev) => [newItem, ...prev]);
+    showNotice(`Đã thêm "${newItem.title}" vào danh sách an toàn.`);
+  };
+
+  const handleUpdateApprovedVideo = (
+    id: string,
+    patch: Partial<ApprovedVideo>
+  ) => {
+    setApprovedVideos((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
+  };
+
+  const handleDeleteApprovedVideo = (id: string) => {
+    setApprovedVideos((prev) => prev.filter((item) => item.id !== id));
+    showNotice('Đã xóa video khỏi danh sách an toàn.');
+  };
+
+  const handleRestoreDefaultVideos = () => {
+    setApprovedVideos((prev) => {
+      const existingYtIds = new Set(prev.map((v) => v.youtubeId));
+      const missingSeeds = DEFAULT_APPROVED_VIDEOS.filter(
+        (seed) => !existingYtIds.has(seed.youtubeId)
+      );
+      if (missingSeeds.length === 0) {
+        return prev.map((v) => ({ ...v, enabled: true }));
+      }
+      return [...prev, ...missingSeeds];
+    });
+    showNotice('Đã khôi phục các video mẫu giáo dục.');
+  };
+
+  const handleRecordBlockedEvent = useCallback(
+    (entry: Omit<BlockedEventLog, 'id' | 'timestamp'>) => {
+      const now = Date.now();
+      setBlockedLogs((prev) => {
+        const latest = prev[0];
+        if (
+          latest &&
+          latest.youtubeId === entry.youtubeId &&
+          latest.reasonCategory === entry.reasonCategory &&
+          now - latest.timestamp < 2500
+        ) {
+          return prev;
+        }
+        const nextEntry: BlockedEventLog = {
+          ...entry,
+          id: `blk_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: now,
+        };
+        return [nextEntry, ...prev].slice(0, 30);
+      });
+    },
+    []
+  );
+
+  const handleToggleFilterEnabled = () => {
+    setContentFilterConfig((prev) => ({ ...prev, enabled: !prev.enabled }));
+  };
+
+  const handleToggleStrictMode = () => {
+    setContentFilterConfig((prev) => ({ ...prev, strictMode: !prev.strictMode }));
+  };
+
+  const handleAddCustomKeyword = (keyword: string) => {
+    const cleaned = keyword.trim();
+    if (!cleaned) return;
+    const normNew = normalizeForMatching(cleaned);
+    setContentFilterConfig((prev) => {
+      const alreadyExists = prev.customBlockedKeywords.some(
+        (k) => normalizeForMatching(k) === normNew
+      );
+      if (alreadyExists) return prev;
+      return {
+        ...prev,
+        customBlockedKeywords: [cleaned, ...prev.customBlockedKeywords],
+      };
+    });
+    showNotice(`Đã thêm từ khóa chặn "${cleaned}".`);
+  };
+
+  const handleRemoveCustomKeyword = (keyword: string) => {
+    setContentFilterConfig((prev) => ({
+      ...prev,
+      customBlockedKeywords: prev.customBlockedKeywords.filter((k) => k !== keyword),
+    }));
+  };
+
+  const handleAddBlacklistId = (youtubeId: string) => {
+    setContentFilterConfig((prev) => {
+      if (prev.blacklistedVideoIds.includes(youtubeId)) return prev;
+      return {
+        ...prev,
+        blacklistedVideoIds: [youtubeId, ...prev.blacklistedVideoIds],
+      };
+    });
+    showNotice(`Đã chặn vĩnh viễn video ID ${youtubeId}.`);
+  };
+
+  const handleRemoveBlacklistId = (youtubeId: string) => {
+    setContentFilterConfig((prev) => ({
+      ...prev,
+      blacklistedVideoIds: prev.blacklistedVideoIds.filter((id) => id !== youtubeId),
+    }));
+  };
+
+  const handleClearBlockedLogs = () => {
+    setBlockedLogs([]);
+    showNotice('Đã xóa lịch sử chặn gần đây.');
   };
 
   const handleRequestExpand = () => {
@@ -371,6 +547,9 @@ export default function App() {
 
         {/* Primary Main Screen: Góc xem YouTube an toàn (with Edge-to-Edge CSS expansion) */}
         <SafeYouTubeSection
+          approvedVideos={approvedVideos}
+          allowChildUrlInput={settings.allowChildUrlInput}
+          contentFilterConfig={contentFilterConfig}
           isBlackoutActive={isBlackoutActive}
           isExpanded={isExpanded}
           isMonitoring={isMonitoring}
@@ -381,13 +560,17 @@ export default function App() {
           onExpand={handleRequestExpand}
           onCollapse={handleRequestCollapse}
           onStartMonitoring={() => void startMonitoring()}
+          onOpenVideoManager={openVideoManagerWithPin}
+          onRecordBlockedEvent={handleRecordBlockedEvent}
           onPlaybackSyncMessage={showNotice}
         />
       </main>
 
-      {/* PIN-Unlocked "Cài đặt & Camera" Drawer/Modal */}
+      {/* PIN-Unlocked "Cài đặt & Camera" + "Video an toàn" + "Bộ lọc" Drawer/Modal */}
       <SettingsCameraModal
         isOpen={settingsModalOpen}
+        activeTab={settingsModalTab}
+        onChangeTab={setSettingsModalTab}
         videoRef={videoRef}
         overlayCanvasRef={canvasRef}
         isMonitoring={isMonitoring}
@@ -395,6 +578,9 @@ export default function App() {
         errorMessage={errorMessage}
         telemetry={telemetry}
         settings={settings}
+        approvedVideos={approvedVideos}
+        contentFilterConfig={contentFilterConfig}
+        blockedLogs={blockedLogs}
         onCloseAndLock={() => {
           setSettingsModalOpen(false);
           showNotice('Đã đóng và khóa Cài đặt & Camera bằng mã PIN.');
@@ -418,6 +604,24 @@ export default function App() {
           setPinModalMode('change');
           setPinModalOpen(true);
         }}
+        onToggleAllowChildUrlInput={() =>
+          setSettings((prev) => ({
+            ...prev,
+            allowChildUrlInput: !prev.allowChildUrlInput,
+          }))
+        }
+        onAddApprovedVideo={handleAddApprovedVideo}
+        onUpdateApprovedVideo={handleUpdateApprovedVideo}
+        onDeleteApprovedVideo={handleDeleteApprovedVideo}
+        onRestoreDefaultVideos={handleRestoreDefaultVideos}
+        onToggleFilterEnabled={handleToggleFilterEnabled}
+        onToggleStrictMode={handleToggleStrictMode}
+        onAddCustomKeyword={handleAddCustomKeyword}
+        onRemoveCustomKeyword={handleRemoveCustomKeyword}
+        onAddBlacklistId={handleAddBlacklistId}
+        onRemoveBlacklistId={handleRemoveBlacklistId}
+        onClearBlockedLogs={handleClearBlockedLogs}
+        onRecordBlockedEvent={handleRecordBlockedEvent}
       />
 
       {/* Fullscreen Pure Black (#000000) Shield Overlay (z-index: 9999) */}
@@ -442,7 +646,9 @@ export default function App() {
               ? 'Phụ huynh xác nhận PIN'
               : pendingAction === 'collapse_expanded'
                 ? 'Thu nhỏ màn hình xem'
-                : 'Mở khóa Cài đặt & Camera'
+                : pendingAction === 'open_video_manager'
+                  ? 'Mở quản lý video an toàn'
+                  : 'Mở khóa Cài đặt & Camera'
             : undefined
         }
         subtitle={
@@ -451,7 +657,9 @@ export default function App() {
               ? 'Nhập mã PIN 4 số để tắt bảo vệ và mở lại màn hình.'
               : pendingAction === 'collapse_expanded'
                 ? 'Nhập mã PIN 4 số của phụ huynh để thoát chế độ tràn màn hình.'
-                : 'Nhập mã PIN 4 số để chỉnh ngưỡng khoảng cách hoặc tắt giám sát.'
+                : pendingAction === 'open_video_manager'
+                  ? 'Nhập mã PIN 4 số để thêm, sửa, xóa video duyệt trước hoặc bật quyền dán link.'
+                  : 'Nhập mã PIN 4 số để chỉnh ngưỡng khoảng cách hoặc tắt giám sát.'
             : undefined
         }
         onClose={() => setPinModalOpen(false)}
@@ -459,12 +667,17 @@ export default function App() {
           setPinModalOpen(false);
           if (pendingAction === 'emergency_stop') {
             emergencyUnlockBlackout();
+            setSettingsModalTab('camera');
             setSettingsModalOpen(true);
             showNotice('Đã tắt giám sát và mở Cài đặt & Camera.');
           } else if (pendingAction === 'collapse_expanded') {
             autoExpandedByLandscapeRef.current = false;
             setIsExpanded(false);
+          } else if (pendingAction === 'open_video_manager') {
+            setSettingsModalTab('videos');
+            setSettingsModalOpen(true);
           } else {
+            setSettingsModalTab('camera');
             setSettingsModalOpen(true);
           }
         }}

@@ -15,11 +15,24 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { DebugTelemetry, GuardSettings, GuardStatus } from '../types/guard';
+import type {
+  ApprovedVideo,
+  BlockedEventLog,
+  ContentFilterConfig,
+  DebugTelemetry,
+  GuardSettings,
+  GuardStatus,
+} from '../types/guard';
+import { ApprovedVideoManager } from './ApprovedVideoManager';
+import { ContentFilterManager } from './ContentFilterManager';
 import { DebugPanel } from './DebugPanel';
+
+export type SettingsModalTab = 'camera' | 'videos' | 'filter';
 
 interface SettingsCameraModalProps {
   isOpen: boolean;
+  activeTab: SettingsModalTab;
+  onChangeTab: (tab: SettingsModalTab) => void;
   videoRef: RefObject<HTMLVideoElement | null>;
   overlayCanvasRef: RefObject<HTMLCanvasElement | null>;
   isMonitoring: boolean;
@@ -27,6 +40,9 @@ interface SettingsCameraModalProps {
   errorMessage: string | null;
   telemetry: DebugTelemetry;
   settings: GuardSettings;
+  approvedVideos: ApprovedVideo[];
+  contentFilterConfig: ContentFilterConfig;
+  blockedLogs: BlockedEventLog[];
   onCloseAndLock: () => void;
   onStartMonitoring: () => void;
   onStopMonitoring: () => void;
@@ -38,6 +54,19 @@ interface SettingsCameraModalProps {
   onResetCalibration: () => void;
   onTogglePinLock: () => void;
   onOpenChangePin: () => void;
+  onToggleAllowChildUrlInput: () => void;
+  onAddApprovedVideo: (video: Omit<ApprovedVideo, 'id' | 'createdAt'>) => void;
+  onUpdateApprovedVideo: (id: string, patch: Partial<ApprovedVideo>) => void;
+  onDeleteApprovedVideo: (id: string) => void;
+  onRestoreDefaultVideos: () => void;
+  onToggleFilterEnabled: () => void;
+  onToggleStrictMode: () => void;
+  onAddCustomKeyword: (keyword: string) => void;
+  onRemoveCustomKeyword: (keyword: string) => void;
+  onAddBlacklistId: (youtubeId: string) => void;
+  onRemoveBlacklistId: (youtubeId: string) => void;
+  onClearBlockedLogs: () => void;
+  onRecordBlockedEvent: (entry: Omit<BlockedEventLog, 'id' | 'timestamp'>) => void;
 }
 
 const THRESHOLD_PRESETS = [
@@ -48,6 +77,8 @@ const THRESHOLD_PRESETS = [
 
 export function SettingsCameraModal({
   isOpen,
+  activeTab,
+  onChangeTab,
   videoRef,
   overlayCanvasRef,
   isMonitoring,
@@ -55,6 +86,9 @@ export function SettingsCameraModal({
   errorMessage,
   telemetry,
   settings,
+  approvedVideos,
+  contentFilterConfig,
+  blockedLogs,
   onCloseAndLock,
   onStartMonitoring,
   onStopMonitoring,
@@ -66,13 +100,26 @@ export function SettingsCameraModal({
   onResetCalibration,
   onTogglePinLock,
   onOpenChangePin,
+  onToggleAllowChildUrlInput,
+  onAddApprovedVideo,
+  onUpdateApprovedVideo,
+  onDeleteApprovedVideo,
+  onRestoreDefaultVideos,
+  onToggleFilterEnabled,
+  onToggleStrictMode,
+  onAddCustomKeyword,
+  onRemoveCustomKeyword,
+  onAddBlacklistId,
+  onRemoveBlacklistId,
+  onClearBlockedLogs,
+  onRecordBlockedEvent,
 }: SettingsCameraModalProps) {
   const mirrorCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Mirror the continuously running <video> & landmark <canvas> into this modal preview
   // without ever unmounting the primary video element (keeps iOS Safari stream alive).
   useEffect(() => {
-    if (!isOpen || !isMonitoring) return;
+    if (!isOpen || !isMonitoring || activeTab !== 'camera') return;
 
     let rafId = 0;
     const renderPreview = () => {
@@ -99,7 +146,7 @@ export function SettingsCameraModal({
 
     rafId = requestAnimationFrame(renderPreview);
     return () => cancelAnimationFrame(rafId);
-  }, [isOpen, isMonitoring, videoRef, overlayCanvasRef]);
+  }, [isOpen, isMonitoring, activeTab, videoRef, overlayCanvasRef]);
 
   if (!isOpen) return null;
 
@@ -155,10 +202,85 @@ export function SettingsCameraModal({
           </button>
         </div>
 
+        {/* 3-Tab Segmented Switcher */}
+        <div className="bg-white border-b border-slate-200 px-4 sm:px-5 py-2.5 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Danh mục cài đặt phụ huynh"
+            className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-2xl"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'camera'}
+              onClick={() => onChangeTab('camera')}
+              className={`min-h-[40px] px-2 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+                activeTab === 'camera'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Camera & Ngưỡng
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'videos'}
+              onClick={() => onChangeTab('videos')}
+              className={`min-h-[40px] px-2 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+                activeTab === 'videos'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Video ({approvedVideos.filter((v) => v.enabled).length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'filter'}
+              onClick={() => onChangeTab('filter')}
+              className={`min-h-[40px] px-2 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+                activeTab === 'filter'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Bộ lọc{contentFilterConfig.enabled ? '' : ' (Tắt)'}
+            </button>
+          </div>
+        </div>
+
         {/* Scrollable Body */}
         <div className="overflow-y-auto p-4 sm:p-5 space-y-4 pb-safe">
-          {/* Camera Preview & Start/Stop Monitoring */}
-          <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
+          {activeTab === 'videos' ? (
+            <ApprovedVideoManager
+              videos={approvedVideos}
+              allowChildUrlInput={settings.allowChildUrlInput}
+              contentFilterConfig={contentFilterConfig}
+              onToggleAllowChildUrlInput={onToggleAllowChildUrlInput}
+              onAddVideo={onAddApprovedVideo}
+              onUpdateVideo={onUpdateApprovedVideo}
+              onDeleteVideo={onDeleteApprovedVideo}
+              onRestoreDefaults={onRestoreDefaultVideos}
+              onRecordBlockedEvent={onRecordBlockedEvent}
+            />
+          ) : activeTab === 'filter' ? (
+            <ContentFilterManager
+              config={contentFilterConfig}
+              blockedLogs={blockedLogs}
+              onToggleEnabled={onToggleFilterEnabled}
+              onToggleStrictMode={onToggleStrictMode}
+              onAddCustomKeyword={onAddCustomKeyword}
+              onRemoveCustomKeyword={onRemoveCustomKeyword}
+              onAddBlacklistId={onAddBlacklistId}
+              onRemoveBlacklistId={onRemoveBlacklistId}
+              onClearBlockedLogs={onClearBlockedLogs}
+            />
+          ) : (
+            <>
+              {/* Camera Preview & Start/Stop Monitoring */}
+              <section className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
             <div className="relative aspect-[16/10] w-full bg-slate-950 overflow-hidden">
               {isMonitoring ? (
                 <>
@@ -458,10 +580,10 @@ export function SettingsCameraModal({
                 </div>
                 <div>
                   <div className="text-sm font-medium text-slate-900">
-                    Khóa nút Thu nhỏ bằng PIN
+                    Khóa nút Thu nhỏ &amp; duyệt video bằng PIN
                   </div>
                   <div className="text-xs text-slate-500">
-                    Yêu cầu mã PIN 4 số để thoát chế độ tràn màn hình
+                    Yêu cầu mã PIN 4 số để thoát tràn màn hình hoặc sửa danh sách video
                   </div>
                 </div>
               </button>
@@ -497,18 +619,20 @@ export function SettingsCameraModal({
             </button>
           </section>
 
-          {/* Debug Telemetry Panel inside Settings Modal when Debug is enabled */}
-          {settings.debugMode && (
-            <DebugPanel
-              telemetry={telemetry}
-              status={status}
-              thresholdCm={settings.thresholdCm}
-              calibrationFactor={settings.calibrationFactor}
-              isMonitoring={isMonitoring}
-              isLocked={false}
-              onCalibrateAt40Cm={onCalibrateAt40Cm}
-              onResetCalibration={onResetCalibration}
-            />
+            {/* Debug Telemetry Panel inside Settings Modal when Debug is enabled */}
+            {settings.debugMode && (
+              <DebugPanel
+                telemetry={telemetry}
+                status={status}
+                thresholdCm={settings.thresholdCm}
+                calibrationFactor={settings.calibrationFactor}
+                isMonitoring={isMonitoring}
+                isLocked={false}
+                onCalibrateAt40Cm={onCalibrateAt40Cm}
+                onResetCalibration={onResetCalibration}
+              />
+            )}
+            </>
           )}
         </div>
       </div>
